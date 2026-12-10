@@ -49,7 +49,7 @@ fit:
 
 recovery:                     # Kalpha amplitude extrapolated back along the discharge ramp (estimator 'recovery')
   enabled: true               # also run with --recovery
-  t_ref_us: 0.0               # extrapolated to this time from the trigger frame [us]
+  t_ref_us: -0.125            # extrapolated to this time from the trigger frame [us]: middle of the sampling period before it
   window: [1.5, 1.5]          # Kalpha events of the mean pulse: [peak - lo sigma, peak + hi sigma] of the maximum fit
   min_events: 20
   t_start_us: 0.5             # first frame of the ramp [us]
