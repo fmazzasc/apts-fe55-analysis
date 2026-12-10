@@ -1,0 +1,27 @@
+# outputs
+results/
+*.root
+*.npz
+*.npy
+*.png
+*.log
+# the methods PDF is committed, any other pdf is an output
+*.pdf
+!docs/fe55_methods.pdf
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# editors, OS, scratch
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+scratch/
+tmp/
+test_*.py
+dummy*

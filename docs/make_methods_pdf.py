@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Methods and formulas of the Fe55 analysis -> docs/fe55_methods.pdf.
+
+    python docs/make_methods_pdf.py [output.pdf]
+
+Requires reportlab, matplotlib (equations rendered with mathtext) and Pillow.
+"""
+import sys
+import tempfile
+from pathlib import Path
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt  # noqa: E402
+from PIL import Image as PILImage  # noqa: E402
+from reportlab.lib import colors  # noqa: E402
+from reportlab.lib.enums import TA_CENTER  # noqa: E402
+from reportlab.lib.pagesizes import A4  # noqa: E402
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet  # noqa: E402
+from reportlab.lib.units import cm  # noqa: E402
+from reportlab.platypus import (Image, ListFlowable, ListItem, Paragraph, SimpleDocTemplate, Spacer, Table,  # noqa: E402
+                                TableStyle)
+
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / 'fe55_methods.pdf'
+TMP = Path(tempfile.mkdtemp(prefix='fe55_methods_'))
+
+ss = getSampleStyleSheet()
+BODY = ParagraphStyle('body', parent=ss['BodyText'], fontSize=9.5, leading=14, spaceAfter=4)
+H1 = ParagraphStyle('h1', parent=ss['Heading1'], fontSize=14, spaceBefore=10, spaceAfter=5, textColor=colors.HexColor('#1f3a5f'))
+H2 = ParagraphStyle('h2', parent=ss['Heading2'], fontSize=11, spaceBefore=6, spaceAfter=3, textColor=colors.HexColor('#1f3a5f'))
+TITLE = ParagraphStyle('title', parent=ss['Title'], fontSize=17, leading=26)
+SUB = ParagraphStyle('sub', parent=BODY, alignment=TA_CENTER, textColor=colors.HexColor('#555555'))
+CELL = ParagraphStyle('cell', parent=BODY, fontSize=8.3, leading=11, spaceAfter=0)
+
+story = []
+n_eq = [0]
+
+
+def P(text, style=BODY):
+    story.append(Paragraph(text, style))
+
+
+def eq(tex, size=12.5):
+    """Display equation rendered by matplotlib mathtext."""
+    n_eq[0] += 1
+    f = TMP / f'eq{n_eq[0]}.png'
+    fig = plt.figure(figsize=(0.01, 0.01))
+    fig.text(0, 0, f'${tex}$', fontsize=size)
+    fig.savefig(f, dpi=300, bbox_inches='tight', pad_inches=0.04, transparent=True)
+    plt.close(fig)
+    w, h = PILImage.open(f).size
+    img = Image(str(f), width=w / 300 * 72 * 0.82, height=h / 300 * 72 * 0.82)
+    img.hAlign = 'CENTER'
+    story.extend([Spacer(1, 2), img, Spacer(1, 4)])
+
+
+def bullets(items):
+    story.append(ListFlowable([ListItem(Paragraph(i, BODY), leftIndent=12) for i in items],
+                              bulletType='bullet', start='•', leftIndent=12, bulletFontSize=8))
+
+
+def table(rows, widths):
+    t = Table([[Paragraph(c, CELL) for c in r] for r in rows], colWidths=widths)
+    t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                           ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e8eef5'))]))
+    story.extend([t, Spacer(1, 6)])
+
+
+P('Fe55 Kα peak of APTS vs I<sub>reset</sub>, temperature and V<sub>BB</sub>: methods', TITLE)
+P('Analysis code: fe55_scan.py, fe55/, fe55_pulse_scan.py, checks/tref_scan.py', SUB)
+
+P('1. Data and processing', H1)
+P('Each source run (fixed V<sub>BB</sub>, I<sub>reset</sub>, set temperature) has a gain run with the same settings, '
+  'used for the ADC → mV calibration. The DAQ analysis modules decode, calibrate and extract per pixel and event the '
+  'signal (baseline − data, mV), sampled every Δt = 0.25 µs (sampling period 40 × 6.25 ns), with the trigger at frame '
+  'n<sub>before</sub> = 100. Time is counted from the trigger frame:')
+eq(r't = (\mathrm{frame} - n_{\rm before})\,\Delta t')
+bullets(['Baseline: the single frame n<sub>before</sub> − 4 (DC level of the input node). Noise: RMS of the pre-trigger frames.',
+         'Maximum estimator: the signal of every pixel at the frame of the matrix-wide maximum within frames [98, 192].',
+         'Seed: the largest signal, kept if in the central 2×2 and above 10 mV; cluster size from the neighbours above threshold.',
+         'Cache: seed and per-pixel arrays per event, and the waveforms of the four central pixels from t = −0.5 µs '
+         '(float16) for the events with a central pixel above threshold.'])
+P('Selections: <i>seed</i>, <i>seed_cs1</i> (cluster size 1), <i>pixel_rc</i> (signal of one central pixel in every event).')
+
+P('2. Kα line shape', H1)
+P('The spectrum is fitted (binned likelihood, RooFit) around the Kα peak with Kα and Kβ lines; the Kβ mean is fixed '
+  'by the energy ratio and the width is common:')
+eq(r'\mu_{K\beta} = \frac{6.490}{5.895}\,\mu_{K\alpha}')
+P('Each line (model emg_ka_kb) is a Gaussian convolved with a low-side exponential of mean loss βσ '
+  '(exponentially modified Gaussian, EMG) plus a flat shelf below the line, with β and S common to both lines:')
+eq(r'f(x) = \frac{\lambda}{2}\, e^{\lambda (x-\mu) + \lambda^2\sigma^2/2}\,'
+   r'\mathrm{erfc}\!\left(\frac{x-\mu}{\sqrt{2}\sigma} + \frac{\lambda\sigma}{\sqrt{2}}\right)'
+   r' + \frac{S}{2\sigma}\,\mathrm{erfc}\!\left(\frac{x-\mu}{\sqrt{2}\sigma}\right),\qquad \lambda = \frac{1}{\beta\sigma}')
+bullets(['Free: μ, σ, β, S, N<sub>Kα</sub>, N<sub>Kβ</sub> (6 parameters). β is fixed at its lower limit when compatible with it '
+         '(symmetric peak).',
+         'The quoted peak is the mode of the Kα line (below μ); its error is half the central 68% interval of the mode '
+         'over 200 parameter sets drawn from the fit covariance.',
+         'Other models: Gaussians (ka, ka_kb), low-side Crystal Balls (cb_ka_kb), optional linear background.'])
+P('The input capacitance follows from the full collection of 1640 e of a Kα photon:')
+eq(r'C\,[\mathrm{fF}] = \frac{1640\,e}{A_{K\alpha}} = \frac{262.76}{A_{K\alpha}\,[\mathrm{mV}]}')
+
+P('3. Discharge of the input node', H1)
+P('After the charge is collected the node is reset by a constant current that turns off as the voltage V (baseline − signal) '
+  'approaches the baseline:')
+eq(r'C\,\frac{dV}{dt} = -I_{\rm eff}\left(1 - e^{-V/V_T}\right),\qquad I_{\rm eff} = m\,I_{\rm reset} - I_{\rm leak}')
+P('With k = I<sub>eff</sub>/C and V<sub>peak</sub> the value at the reference time t<sub>ref</sub>, the solution is')
+eq(r'V(t) = V_T\,\ln\,[1 + (e^{V_{\rm peak}/V_T} - 1) e^{-k (t - t_{\rm ref})/V_T}]')
+bullets(['For V &gt;&gt; V<sub>T</sub>: linear discharge V ≈ V<sub>peak</sub> − k (t − t<sub>ref</sub>); near the baseline: '
+         'exponential tail with time constant V<sub>T</sub>/k.',
+         'V<sub>T</sub> = kT/q for an ideal subthreshold transistor (times a slope factor in practice).',
+         'Numerically: V = V<sub>T</sub> log(1 + e<super>u</super>), u = a + ln(1 − e<super>−a</super>) − k(t − t<sub>ref</sub>)/V<sub>T</sub>, '
+         'a = V<sub>peak</sub>/V<sub>T</sub>, and ∂V/∂V<sub>peak</sub> = σ(u)/(1 − e<super>−a</super>) with σ the logistic function.'])
+P('The maximum is sampled about 0.25 µs after the trigger frame, after part of the pulse has already been discharged: '
+  'about k (t<sub>max</sub> − t<sub>a</sub>), with t<sub>a</sub> the arrival time. This loss grows with k, i.e. with '
+  'I<sub>reset</sub>, and lowers the maximum-estimator peak at large I<sub>reset</sub>.')
+
+P('4. Recovery estimator', H1)
+P('<b>Prefit</b> (per run and central pixel): mean waveform of the Kα events (seed in that pixel, seed amplitude within '
+  '[peak − 1.5σ, peak + 1.5σ] of the maximum-estimator fit of the pixel, else of the seed), fitted by χ² with the model above '
+  'from 2 frames after its maximum until it is back below max(2 mV, 5% of the maximum), or to the end of the acquisition. '
+  'V<sub>peak</sub>, k and V<sub>T</sub> are free; V<sub>T</sub> is only constrained by the exponential tail and is fixed to '
+  'kT/q (measured temperature) when the pulse does not get back to the baseline. Errors are scaled by √(χ²/ndf) when it exceeds 1.')
+P('<b>Per event</b>: the same frames of each pulse are fitted with V<sub>peak</sub> only, k and V<sub>T</sub> fixed to the '
+  'prefit of the pixel (least squares, Gauss–Newton):')
+eq(r'V_{\rm peak} \leftarrow V_{\rm peak} + \frac{\sum_i J_i\,(y_i - V(t_i))}{\sum_i J_i^2},\qquad J_i = \frac{\partial V(t_i)}{\partial V_{\rm peak}}')
+P('The V<sub>peak</sub> values form the recovery spectrum of each selection, fitted with the same line shape. Seed selections '
+  'use the prefit of the seed pixel; pixel selections contain the events with that pixel above threshold. Events of a pixel '
+  'whose prefit failed get no value (excluded and reported). Default t<sub>ref</sub> = 0, the trigger frame.')
+P('<b>I<sub>eff</sub> and leakage</b>: I<sub>eff</sub> = k C with C from the recovery Kα peak of the pixel (else the mean-pulse '
+  'V<sub>peak</sub>); I<sub>eff</sub> vs I<sub>reset</sub> at fixed temperature is fitted with a line, giving the mirror factor m '
+  'and I<sub>leak</sub> = −intercept. The leakage current of a reverse-biased junction is expected to scale as')
+eq(r'I_{\rm leak} \propto T^2\, e^{-E_g/2k_BT}')
+
+P('5. Arrival-time check (checks/tref_scan.py)', H1)
+P('In the linear part of the discharge the mean Kα pulse of run i (one pixel, V<sub>BB</sub> and temperature) is a ramp '
+  'with A<sub>i</sub> = V<sub>peak</sub> and k<sub>i</sub> from its prefit:')
+eq(r'V_i(t) = A_i - k_i\,(t - t_{\rm ref,0})')
+P('If the I<sub>reset</sub> dependence of the maximum is only the charge discharged before the sampling, all the ramps start '
+  'from the same amplitude P at the arrival time t*, i.e. they cross in one point. A common crossing means')
+eq(r'A_i = P + k_i\,(t^* - t_{\rm ref,0})')
+P('so a straight-line fit of A<sub>i</sub> vs k<sub>i</sub> gives t* (slope) and P (intercept), with errors')
+eq(r'\sigma_i^2 = \sigma_{A,i}^2 + (t^*-t_{\rm ref,0})^2\,\sigma_{k,i}^2 - 2\,(t^*-t_{\rm ref,0})\,\mathrm{cov}(A_i,k_i)')
+P('(iterated). Its χ²/ndf (three or more currents) tests whether the ramps meet in one point; the crossings of each pair of '
+  'ramps are listed too. t* must be the same for all pixels, temperatures, V<sub>BB</sub> and chips. Cross-check: the time at '
+  'which the I<sub>reset</sub> slope of the recovery Kα peaks vanishes when each peak is moved along its discharge curve,')
+eq(r'P(t_{\rm ref}) = V_T\,\ln\,[1 + (e^{P_0/V_T} - 1) e^{-k (t_{\rm ref} - t_{\rm ref,0})/V_T}]')
+
+P('6. Output of fe55_scan.py', H1)
+table([['Directory', 'Content'],
+       ['info/, tables/', 'config, fluence, run list; TTrees peaks_&lt;selection&gt;_&lt;estimator&gt;, prefits, ileak'],
+       ['&lt;sel&gt;/&lt;est&gt;/VBB&lt;v&gt;/', 'spectrum fits (all, shapes, per slice), h2 maps vs I<sub>reset</sub> and T, '
+        'slices with linear fits'],
+       ['&lt;sel&gt;/&lt;est&gt;/summary/', 'slices of all V<sub>BB</sub> overlaid, slopes vs V<sub>BB</sub>'],
+       ['&lt;sel&gt;/baseline/', 'per-event baseline fits, noise, maps and slices'],
+       ['discharge/VBB&lt;v&gt;/', 'prefits of the mean pulses, overlays, k, V<sub>T</sub>, I<sub>eff</sub>, I<sub>leak</sub>'],
+       ['comparison/pixels/', 'peak vs I<sub>reset</sub> of the four pixels and the seed, slope vs T'],
+       ['comparison/estimators/', 'maximum (open, dashed) vs recovery (full, solid) vs mean-pulse V<sub>peak</sub>, slope vs T'],
+       ['summary/', 'I<sub>reset</sub> and T slopes vs V<sub>BB</sub>, both estimators']], [4.2 * cm, 12.3 * cm])
+
+SimpleDocTemplate(str(OUT), pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm, topMargin=1.8 * cm, bottomMargin=1.8 * cm,
+                  title='Fe55 analysis methods').build(story)
+print(f'Output: {OUT}')

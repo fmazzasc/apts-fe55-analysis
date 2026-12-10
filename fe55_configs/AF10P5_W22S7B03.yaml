@@ -1,0 +1,59 @@
+# Fe55 peak vs I_reset and temperature: AF10P5_W22S7B03
+# Run with:  python fe55_scan.py fe55_configs/AF10P5_W22S7B03.yaml -j 24   (from the analysis dir)
+# Every key is optional except chip_dir; the full list with defaults is CONFIG_DEFAULTS in fe55/config.py.
+
+chip_dir: /data3/fmazzasc/almira/apts/AF10P5_W22S7B03
+fluence: 5.0e+15              # 1 MeV n_eq/cm^2, shown in the summary; 0 = non-irradiated, null = not given
+output_directory: null        # cache in <output_directory>/cache, default <chip_dir>/results/fe55_scan
+output_file: null             # default results/fe55_scan/<chip>/fe55_<chip>.root
+selections: [seed, pixels]    # seed | seed_cs1 | pixels (the four central pixels) | pixel_<row><col>
+
+runs:
+  vbb: null                   # e.g. [3.6, 4.8]; null = all
+  exclude: []
+
+processing:                   # changing these reprocesses the cached data
+  threshold_mv: 10
+  signal_extraction_range: [98, 192]
+  safe_calib: false
+
+fit:
+  model: emg_ka_kb            # ka | ka_kb (Gaussians) | cb_ka_kb (low-side Crystal Balls) | emg_ka_kb (Gaussian x exponential + shelf)
+  bin_width: 0.25             # mV
+  hist_max_mv: 2000           # upper edge of the seed histogram [mV], values above go to the overflow
+  fit_window: [0.65, 1.18]    # fractions of the peak starting value (wide low side to constrain the tail and the shelf)
+  peak_guess: null            # mV, null = automatic
+  peak_search_min: 20         # mV
+  mean_range: [0.9, 1.1]
+  sigma_start: 0.03
+  sigma_range: [0.003, 0.15]
+  common_sigma: true          # cb/emg: same sigma for Kbeta (false: scaled by 6.490/5.895 keV)
+  cb_alpha_start: 1.0         # tail start [sigma units]
+  cb_alpha_range: [0.1, 5.0]
+  cb_alpha_fix: null          # value to fix it, null = free
+  cb_n_start: 5.0             # tail power
+  cb_n_range: [1.0, 50.0]
+  cb_n_fix: 2.0               # free n runs to its lower limit (long flat tail); n = 1/2/4 shift the peak by ~0.1-0.4 mV
+  emg_beta_start: 1.5         # emg: mean loss of the exponential tail [sigma units]
+  emg_beta_range: [0.1, 30.0]
+  emg_beta_fix: null
+  emg_step_start: 0.02        # emg: shelf height x sigma / line area
+  emg_step_range: [0.0, 1.0]
+  emg_step_fix: null
+  strategy: 1                 # Minuit strategy
+  integrator_eps: 1.0e-10     # numerical normalization precision (emg: ROOT default 1e-7 breaks Hesse)
+  background: false           # emg: the shelf replaces it. First order Chebychev background; false = lines only (tail from charge sharing)
+  overrides: []               # e.g. - {vbb: 3.6, ireset: 0.05, temp: -25, fit_window: [0.9, 1.1]}
+
+recovery:                     # amplitude from the discharge of each pulse (estimator 'recovery'), see fe55/discharge.py
+  enabled: true               # also run with --recovery
+  t_ref_us: 0.0               # V_peak evaluated at this time from the trigger frame [us]
+  window: [1.5, 1.5]          # Kalpha events of the mean pulse: [peak - lo sigma, peak + hi sigma] of the maximum fit
+  fit_start: 2                # first fitted frame after the maximum of the mean pulse
+  vt: free                    # free (fixed to kT/q if the mean pulse is not back at the baseline) | fixed
+  thermal_factor: 1.0         # fixed V_T = factor * kT/q
+  min_events: 20
+
+slices:
+  min_points: 3
+  linear_fit: true
