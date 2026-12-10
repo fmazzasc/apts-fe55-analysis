@@ -17,6 +17,9 @@ Gauss-Newton). V_peak at t_ref = 0 (the trigger frame) is the pulse height witho
 maximum is sampled, which grows with k (i.e. with I_reset).
 """
 import numpy as np
+# scipy must be loaded before ROOT: imported after it, its LAPACK calls resolve to ROOT's symbols and fail
+# ("Memory error in scipy.linalg.svd"). Every script imports this module before ROOT.
+from scipy.optimize import curve_fit
 
 MIN_AMPLITUDE_MV = 8.   # mean pulses below this are not fitted
 MIN_FRAMES = 5          # frames in the recovery fit
@@ -61,7 +64,6 @@ def recovery_window(t, m, fit_start):
 
 
 def _curve_fit(t, m, e, p0, free_vt, v_t, t_ref, vt_lo, vt_hi):
-    from scipy.optimize import curve_fit
     if free_vt:
         f = lambda tt, vp, k, vt: recovery_curve(tt, vp, k, vt, t_ref)
         lo, hi = [0.1, 1e-4, vt_lo], [1e5, 1e4, vt_hi]
