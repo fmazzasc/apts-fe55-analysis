@@ -55,7 +55,7 @@ CONFIG_DEFAULTS = {  # every key a config may contain, with its default
     },
     'recovery': {               # Kalpha amplitude extrapolated back along the discharge ramp (estimator 'recovery')
         'enabled': False,       # run the recovery estimator besides the maximum (CLI: --recovery)
-        't_ref_us': 0.0,        # time [us from the trigger frame] the ramp is extrapolated to
+        't_ref_us': -0.125,     # time [us from the trigger frame] the ramp is extrapolated to: mean arrival time
         'window': [1.5, 1.5],   # Kalpha events of the mean pulse: [peak - lo sigma, peak + hi sigma] of the maximum fit
         'min_events': 20,       # minimum number of Kalpha events in a mean pulse
         't_start_us': 0.5,      # first frame of the ramp [us from the trigger frame]

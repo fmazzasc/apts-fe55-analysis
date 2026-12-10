@@ -2,8 +2,9 @@
 (numpy / scipy only).
 
 Recovery estimator (linear ramp). After the charge is collected the node discharges at a constant slope k, so just
-after the maximum each pulse is a straight line; extrapolated back to the reference time t_ref (default the trigger
-frame, t = 0) it gives the amplitude without the part already discharged when the maximum is sampled:
+after the maximum each pulse is a straight line; extrapolated back to the reference time t_ref it gives the amplitude
+without the part already discharged when the maximum is sampled. Standard t_ref = -0.125 us (config): the charge
+arrives uniformly within the sampling period before the trigger frame, so this is its mean arrival time:
     V(t) = V_peak - k (t - t_ref)
 - ramp of the mean pulse: the mean Kalpha pulse of each run and pixel is fitted with this line on the first n_frames
   frames from t_start (default 0.5, 0.75, 1.0, 1.25 us), keeping only frames still above min_fraction of the maximum

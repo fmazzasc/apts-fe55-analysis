@@ -116,9 +116,20 @@ P('The maximum is sampled about 0.25 µs after the trigger frame, after part of 
 
 P('4. Recovery estimator (linear ramp)', H1)
 P('Just after the maximum the pulse is still far from the baseline, so it discharges along a straight line; extrapolating '
-  'it back to the reference time t<sub>ref</sub> (default 0, the trigger frame) recovers the charge already discharged when '
-  'the maximum is sampled:')
-eq(r'V(t) = V_{\rm peak} - k\,(t - t_{\rm ref})')
+  'it back to the arrival time of the charge recovers the part already discharged when the maximum is sampled:')
+eq(r'V(t) = V_{\rm peak} - k\,(t - t_{\rm ref}),\qquad t_{\rm ref} = -0.125\ \mu\mathrm{s}')
+P('<b>Reference time t<sub>ref</sub> = −0.125 µs</b> (standard procedure). The trigger comes from the signal itself: '
+  'the mean Kα pulse is still at the baseline at t = −0.25 µs and already at about 80% of its amplitude at t = 0, so the '
+  'charge arrives within the sampling period before the trigger frame. The sampling clock is not synchronised with the '
+  'hit, so the arrival time is uniform in [−Δt, 0] and its mean is −Δt/2 = −0.125 µs:')
+eq(r't_{\rm ref} = -\frac{\Delta t}{2} = -0.125\ \mu\mathrm{s},\qquad '
+   r'\langle V_{\rm peak}\rangle = Q\quad\mathrm{for\ every}\ k')
+bullets(['Extrapolating to the trigger frame (t<sub>ref</sub> = 0) instead loses k·0.125 µs on average: a bias that grows with '
+         'I<sub>reset</sub> and leaves a negative slope of the peak vs I<sub>reset</sub>.',
+         'The choice is a priori (from the sampling, not fitted); the crossing time of the ramps of the different '
+         'I<sub>reset</sub> (section 5) is the independent check.',
+         'Not removed: the event-to-event spread of the arrival time, which adds about k Δt/√12 = 0.072 µs · k to the line '
+         'width (about 3 mV at k = 40 mV/µs), as for the maximum estimator.'])
 P('<b>Ramp of the mean pulse</b> (per run and central pixel): mean waveform of the Kα events (seed in that pixel, seed '
   'amplitude within [peak − 1.5σ, peak + 1.5σ] of the maximum-estimator fit of the pixel, else of the seed), fitted with a '
   'weighted straight line on the first n<sub>frames</sub> = 4 frames from t<sub>start</sub> = 0.5 µs (0.5, 0.75, 1.0, 1.25 µs), '
@@ -153,7 +164,36 @@ P('(iterated). Its χ²/ndf (three or more currents) tests whether the ramps mee
   'which the I<sub>reset</sub> slope of the recovery Kα peaks vanishes when each peak is moved along its ramp,')
 eq(r'P(t_{\rm ref}) = P_0 - k\,(t_{\rm ref} - t_{\rm ref,0})')
 
-P('6. Output of fe55_scan.py', H1)
+P('6. Results: validation of t<sub>ref</sub> = −0.125 µs', H1)
+P('Crossing time t* of the ramps of the different I<sub>reset</sub> (weighted mean over the four central pixels and the '
+  'temperatures; error statistical only) and, in brackets, the cross-check from the recovery Kα peaks. All chips and '
+  'V<sub>BB</sub> agree with −0.125 µs within a few 10 ns; B03 at 3.6 V arrives earlier.')
+table([['Chip (fluence, 1 MeV n<sub>eq</sub>/cm²)', 'V<sub>BB</sub> = 3.6 V', '4.0 V', '4.8 V'],
+       ['AF10G_W16S6B04 (not given)', '−0.097 ± 0.003 (−0.114)', '−0.094 ± 0.003 (−0.110)', '−0.100 ± 0.003 (−0.118)'],
+       ['AF10P5_W22S7B04 (10<super>15</super>)', '−0.117 ± 0.004 (−0.125)', '−0.116 ± 0.004 (−0.112)', '−0.122 ± 0.003 (−0.128)'],
+       ['AF10P5_W22S7B03 (5×10<super>15</super>)', '−0.167 ± 0.005 (−0.194)', '−0.140 ± 0.005 (−0.139)', '−0.109 ± 0.005 (−0.130)']],
+      [5.5 * cm, 3.7 * cm, 3.7 * cm, 3.7 * cm])
+P('Slope of the seed Kα peak vs I<sub>reset</sub> [mV/µA], weighted mean over the temperatures (3 for AF10G, 4 for the '
+  'others): maximum estimator, recovery extrapolated to the trigger frame, and recovery at t<sub>ref</sub> = −0.125 µs.')
+table([['Chip', 'V<sub>BB</sub> [V]', 'maximum', 'recovery, t<sub>ref</sub> = 0', 'recovery, t<sub>ref</sub> = −0.125 µs'],
+       ['AF10G_W16S6B04', '3.6', '−12.1 ± 0.1', '−4.3 ± 0.2', '+0.3 ± 0.1'],
+       ['', '4.0', '−12.1 ± 0.1', '−4.2 ± 0.2', '+0.7 ± 0.2'],
+       ['', '4.8', '−13.0 ± 0.1', '−4.7 ± 0.2', '+0.1 ± 0.1'],
+       ['AF10P5_W22S7B04', '3.6', '−4.1 ± 0.1', '−1.4 ± 0.1', '+0.3 ± 0.1'],
+       ['', '4.0', '−5.3 ± 0.1', '−1.6 ± 0.1', '+0.5 ± 0.1'],
+       ['', '4.8', '−7.2 ± 0.1', '−2.7 ± 0.1', '−0.1 ± 0.1'],
+       ['AF10P5_W22S7B03', '3.6', '−11.2 ± 0.3', '−6.4 ± 0.3', '−2.1 ± 0.3'],
+       ['', '4.0', '−10.8 ± 0.2', '−4.8 ± 0.2', '−0.3 ± 0.2'],
+       ['', '4.8', '−11.2 ± 0.2', '−4.5 ± 0.2', '+0.1 ± 0.2']],
+      [3.9 * cm, 2.0 * cm, 3.0 * cm, 3.6 * cm, 4.1 * cm])
+bullets(['At t<sub>ref</sub> = −0.125 µs the I<sub>reset</sub> dependence of the Kα peak is removed to within ±1 mV/µA '
+         '(94–98% of the slope of the maximum estimator), except B03 at V<sub>BB</sub> = 3.6 V.',
+         'The residual follows the deviation of t* from −0.125 µs: slightly positive where t* ≈ −0.10 µs (AF10G), negative '
+         'where t* ≈ −0.17 µs (B03 at 3.6 V, slower collection at low bias at the highest fluence).',
+         'W22S7B02 (10<super>16</super>) is not analysed with the recovery estimator (no usable signal); W02S4B01 has a single '
+         'I<sub>reset</sub>.'])
+
+P('7. Output of fe55_scan.py', H1)
 table([['Directory', 'Content'],
        ['info/, tables/', 'config, fluence, run list; TTrees peaks_&lt;selection&gt;_&lt;estimator&gt;, ramps, discharge, ileak'],
        ['&lt;sel&gt;/&lt;est&gt;/VBB&lt;v&gt;/', 'spectrum fits (all, shapes, per slice), h2 maps vs I<sub>reset</sub> and T, '

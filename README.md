@@ -5,8 +5,9 @@ current, the temperature and the back bias, for the seed and the four central pi
 amplitude:
 
 - **maximum**: the sample at the frame of the matrix-wide maximum (as in the DAQ analysis),
-- **recovery**: `V_peak` at the trigger frame, from the linear discharge ramp just after the maximum extrapolated back
-  (4 frames from 0.5 µs, slope from the mean Kα pulse of the pixel). This removes the part of the pulse already
+- **recovery**: `V_peak` from the linear discharge ramp just after the maximum (4 frames from 0.5 µs, slope from the
+  mean Kα pulse of the pixel), extrapolated back to t_ref = −0.125 µs, the mean arrival time of the charge (uniform
+  within the sampling period before the trigger frame). This removes the part of the pulse already
   discharged when the maximum is sampled, which grows with I_reset.
 
 The full discharge curve of the mean pulses (exponential tail near the baseline) is fitted separately for the
