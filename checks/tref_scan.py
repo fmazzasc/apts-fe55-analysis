@@ -19,7 +19,7 @@ spectra, moved along the discharge curve of each run, P(t_ref) = V_T ln[1 + (exp
 Input: the outputs of fe55_scan.py run with recovery and the pixel selections (tables/prefits,
 tables/peaks_pixel_<rc>_recovery). Default: every results/fe55_scan/<chip>/fe55_<chip>.root.
 Output: results/fe55_scan/checks/tref_scan.root
-    <chip>/VBB<v>/pixel_<rc>/c_ramps_T<t>   linear ramps of the mean pulses of each I_reset and t*
+    <chip>/VBB<v>/pixel_<rc>/c_ramps_T<t>   linear ramps of each I_reset with the mean-pulse samples, and t*
     <chip>/VBB<v>/c_A_vs_k_T<t>            V_peak vs k with the line fits (slope = t*), per pixel
     <chip>/VBB<v>/c_tstar_vs_T             t* vs measured temperature per pixel (full: ramps, open: peaks)
     <chip>/c_tstar_vs_vbb_T<t>             t* (ramps) vs VBB, per pixel
@@ -104,27 +104,59 @@ def wmean(vals):
     return float(np.sum(w * v[:, 0]) / w.sum()), float(1 / np.sqrt(w.sum()))
 
 
-def ramps_canvas(ROOT, name, title, ramps, res, keep):
-    """Linear ramps A_i - k_i (t - t_ref0) of each I_reset, and the fitted crossing (P at t*)."""
-    t = np.linspace(-0.75, 1.25, 50)
-    graphs = []
+def read_pulse(f, vbb, r, c, ireset, temp_set):
+    """(t, mean pulse, error) of a run and pixel from its recovery-fit canvas in the fe55_scan.py output, or None."""
+    name = f'pulse_Ireset{num(ireset)}_T{num(temp_set)}'
+    canvas = f.Get(f'discharge/VBB{vbb:g}/pixel_{r}{c}/recovery_fits/{name}')
+    g = canvas.GetListOfPrimitives().FindObject(f'g_{name}') if canvas else None
+    if not g:
+        return None
+    n = g.GetN()
+    return tuple(np.array([get(i) for i in range(n)]) for get in (g.GetPointX, g.GetPointY, g.GetErrorY))
+
+
+def ramps_canvas(ROOT, name, title, ramps, res, keep, t_max):
+    """Linear ramps A_i - k_i (t - t_ref0) of each I_reset with the mean-pulse samples (full markers: frames of the
+    prefit, open: the others), and the fitted crossing (P at t*)."""
+    t = np.linspace(-0.75, t_max, 60)
+    graphs, points = [], []
     for i, r in enumerate(ramps):
+        col = PALETTE[(i + 1) % len(PALETTE)]
         g = ROOT.TGraph(len(t), t, r['A'] - r['k'] * (t - r['t_ref0']))
-        g.SetLineColor(PALETTE[(i + 1) % len(PALETTE)])
+        g.SetLineColor(col)
         g.SetLineWidth(2)
         graphs.append((g, None, f"I_{{reset}} = {r['ireset']:g} #muA: k = {r['k']:.2f} mV/#mus"))
+        if r['pulse'] is None:
+            continue
+        tp, mp, ep = r['pulse']
+        inside = (tp >= t[0]) & (tp <= t_max)
+        fitted = (tp >= r['t_start'] - 1e-6) & (tp <= r['t_stop'] + 1e-6)
+        for sel, marker in ((inside & fitted, 20), (inside & ~fitted, 24)):
+            if sel.any():
+                gp = make_graph(ROOT, f'g_pulse_{name}_{i}_{marker}', '', tp[sel], mp[sel], ep[sel])
+                style_graph(gp, col, marker)
+                gp.SetMarkerSize(0.8)
+                points.append(gp)
     gx = make_graph(ROOT, f'g_cross_{name}', '', [res['t']], [res['P']], [res['P_err']])
     gx.SetPointError(0, res['t_err'], res['P_err'])
     style_graph(gx, ROOT.kBlack, 29)
+    gx.SetMarkerSize(1.8)
     graphs.append((gx, None, f"t* = {res['t']:.3f} #pm {res['t_err']:.3f} #mus, P = {res['P']:.1f} mV, "
                              f"#chi^{{2}}/ndf = {res['chi2_ndf']:.2f}"))
     c = slice_canvas(ROOT, name, title, graphs, 'Time from trigger [#mus]', None, keep,
-                     ytitle='Linear ramp of the mean K#alpha pulse [mV]', draw='L')
-    gx.Draw('P same')  # drawn as a marker on top of the lines
+                     ytitle='Mean K#alpha pulse and linear ramps [mV]', draw='L')
+    for gp in points:
+        gp.Draw('P same')
+    gx.Draw('P same')  # the crossing on top
+    note = ROOT.TLatex(0.13, 0.13, 'mean pulse: #bullet fitted frames (prefit), #circ other frames')
+    note.SetNDC()
+    note.SetTextSize(0.028)
+    note.Draw()
+    keep += points + [note]
     return c
 
 
-def analyse_chip(ROOT, path, fout, keep):
+def analyse_chip(ROOT, path, fout, keep, t_max):
     f = ROOT.TFile.Open(str(path))
     chip = path.stem.removeprefix('fe55_')
     fl = f.Get('info/fluence')
@@ -132,6 +164,7 @@ def analyse_chip(ROOT, path, fout, keep):
     prefits = read_tree(f, 'tables/prefits')
     if not prefits:
         print(f'{path}: no tables/prefits (run fe55_scan.py with recovery), skipped')
+        f.Close()
         return []
     if 'cov_vpeak_k' not in prefits[0]:
         print(f'{path}: tables/prefits without cov_vpeak_k (older output): V_peak-k correlation neglected')
@@ -140,14 +173,14 @@ def analyse_chip(ROOT, path, fout, keep):
         for row in read_tree(f, f'tables/peaks_pixel_{r}{c}_recovery'):
             if row['ok']:
                 peaks[(row['vbb'], row['ireset'], row['temp_set'], r, c)] = row
-    f.Close()
     groups = defaultdict(list)  # (vbb, temp_set, row, col) -> ramps
     for p in prefits:
         r, c = int(p['row']), int(p['col'])
         pk = peaks.get((p['vbb'], p['ireset'], p['temp_set'], r, c))
         groups[(p['vbb'], p['temp_set'], r, c)].append(dict(
             ireset=p['ireset'], temp_meas=p['temp_meas'], A=p['vpeak'], A_err=p['vpeak_err'], k=p['k'], k_err=p['k_err'],
-            cov=p.get('cov_vpeak_k', 0.), v_t=p['v_t'], t_ref0=p['t_ref'],
+            cov=p.get('cov_vpeak_k', 0.), v_t=p['v_t'], t_ref0=p['t_ref'], t_start=p['t_start'], t_stop=p['t_stop'],
+            pulse=read_pulse(f, p['vbb'], r, c, p['ireset'], p['temp_set']),
             P0=pk['peak'] if pk else np.nan, P0_err=pk['peak_err'] if pk else np.nan))
 
     results = []
@@ -169,8 +202,9 @@ def analyse_chip(ROOT, path, fout, keep):
               f"{res['chi2_ndf']:>8.2f} {res['P']:>7.1f} {res['t_peak']:>+8.3f} +- {res['t_peak_err']:<5.3f}  {pairs}")
         title = f'{tag}, V_{{BB}} = {vbb:g} V, pixel ({r},{c}), T_{{set}} = {ts:g} #circC'
         mkdir(d, f'VBB{vbb:g}/pixel_{r}{c}').WriteTObject(
-            ramps_canvas(ROOT, f'c_ramps_T{num(ts)}', title, ramps, res, keep), f'c_ramps_T{num(ts)}')
+            ramps_canvas(ROOT, f'c_ramps_T{num(ts)}', title, ramps, res, keep, t_max), f'c_ramps_T{num(ts)}')
         res['ramps'] = ramps
+    f.Close()
 
     for vbb in sorted({x['vbb'] for x in results}):
         rv = [x for x in results if x['vbb'] == vbb]
@@ -225,6 +259,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('files', nargs='*', type=Path, help='fe55_<chip>.root files (default: all in results/fe55_scan)')
     p.add_argument('-o', '--output', type=Path, default=RESULTS_DIR / 'checks' / 'tref_scan.root')
+    p.add_argument('--t_max', type=float, default=2.,
+                   help='end of the time axis of the ramp canvases [us] (default %(default)s)')
     args = p.parse_args()
     files = args.files or sorted(RESULTS_DIR.glob('*/fe55_*.root'))
     ROOT = setup_root()
@@ -232,7 +268,7 @@ def main():
     fout = ROOT.TFile(str(args.output), 'RECREATE')
     keep, results = [], []
     for path in files:
-        results += analyse_chip(ROOT, path, fout, keep)
+        results += analyse_chip(ROOT, path, fout, keep, args.t_max)
 
     chips = sorted({x['chip'] for x in results})
     d = mkdir(fout, 'comparison')
