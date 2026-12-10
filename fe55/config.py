@@ -53,14 +53,19 @@ CONFIG_DEFAULTS = {  # every key a config may contain, with its default
         'background': False,         # first order Chebychev background
         'overrides': [],             # [{vbb:, ireset:, temp:, <any fit key>: value}, ...]
     },
-    'recovery': {               # Kalpha amplitude from the discharge of each pulse (estimator 'recovery')
+    'recovery': {               # Kalpha amplitude extrapolated back along the discharge ramp (estimator 'recovery')
         'enabled': False,       # run the recovery estimator besides the maximum (CLI: --recovery)
-        't_ref_us': 0.0,        # time [us from the trigger frame] at which V_peak is evaluated
+        't_ref_us': 0.0,        # time [us from the trigger frame] the ramp is extrapolated to
         'window': [1.5, 1.5],   # Kalpha events of the mean pulse: [peak - lo sigma, peak + hi sigma] of the maximum fit
+        'min_events': 20,       # minimum number of Kalpha events in a mean pulse
+        't_start_us': 0.5,      # first frame of the ramp [us from the trigger frame]
+        'n_frames': 4,          # frames of the ramp (at most)
+        'min_fraction': 0.5,    # ramp frames must be above this fraction of the maximum of the mean pulse
+    },
+    'discharge': {              # discharge-curve fit of the mean Kalpha pulses: k, V_T, I_eff, I_leak (with recovery)
         'fit_start': 2,         # first fitted frame after the maximum of the mean pulse
         'vt': 'free',           # free: V_T fitted, fixed to kT/q if the mean pulse is not back at the baseline | fixed
         'thermal_factor': 1.0,  # fixed V_T = factor * kT/q at the measured temperature
-        'min_events': 20,       # minimum number of Kalpha events in a mean pulse
     },
     'slices': {
         'min_points': 3,        # slices with fewer measured points are skipped
@@ -100,7 +105,7 @@ def _merge(defaults, given, where, path):
 
 def load_config(path):
     """Merged config dict (defaults filled in) and an options Namespace with the resolved paths:
-    opts.fit and opts.recovery are Namespaces of their sections, the other sections are flattened."""
+    opts.fit, opts.recovery and opts.discharge are Namespaces of their sections, the other sections are flattened."""
     import yaml
     path = Path(path)
     text = path.read_text()
@@ -111,8 +116,8 @@ def load_config(path):
         bad = set(o) - FIT_KEYS - set(RUN_KEYS)
         if bad or not set(RUN_KEYS) <= set(o):
             sys.exit(f'{path}: fit override {o} needs vbb, ireset, temp and only fit keys (bad: {sorted(bad)})')
-    if cfg['recovery']['vt'] not in ('free', 'fixed'):
-        sys.exit(f"{path}: recovery.vt must be free or fixed, got {cfg['recovery']['vt']!r}")
+    if cfg['discharge']['vt'] not in ('free', 'fixed'):
+        sys.exit(f"{path}: discharge.vt must be free or fixed, got {cfg['discharge']['vt']!r}")
 
     chip_dir = Path(cfg['chip_dir']).expanduser().resolve()
     odir = Path(cfg['output_directory'] or chip_dir / 'results' / 'fe55_scan').expanduser().resolve()
@@ -123,7 +128,7 @@ def load_config(path):
         fluence=None if cfg['fluence'] is None else float(cfg['fluence']),  # YAML reads 1e16 (no dot) as a string
         selections=expand_selections(cfg['selections'], f'{path}: selections'),
         **cfg['runs'], **cfg['processing'], **cfg['slices'], **cfg['comparison'],
-        fit=Namespace(**cfg['fit']), recovery=Namespace(**cfg['recovery']))
+        fit=Namespace(**cfg['fit']), recovery=Namespace(**cfg['recovery']), discharge=Namespace(**cfg['discharge']))
     opts.fit.integrator_eps = float(opts.fit.integrator_eps)
     return cfg, opts
 

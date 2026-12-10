@@ -11,7 +11,7 @@ from .common import CENTRAL_PIXELS, ESTIMATORS, capacitance_ff, chip_title, num,
 from .discharge import ieff_pa
 from .lineshape import SHAPE_PARAMS, to_th1
 from .plots import (COLORS, PALETTE, PIXEL_COLORS, PIXEL_MARKERS, SLICE_LABELS, UID, baseline_canvas, bin_edges,
-                    fit_canvas, linear_fit, make_graph, map_canvas, mkdir, pm, pulse_overlay, recovery_canvas,
+                    fit_canvas, linear_fit, make_graph, map_canvas, discharge_canvas, mkdir, pm, pulse_overlay,
                     shapes_canvas, slice_canvas, style_graph)
 
 SELECTION_LABEL = {'seed': 'seed', 'seed_cs1': 'seed, cluster size 1',
@@ -72,9 +72,11 @@ def write_tree(w, path, name, rows, fields):
 
 PEAK_FIELDS = ('vbb', 'ireset', 'temp_set', 'temp_meas', 'peak', 'peak_err', 'sigma', 'sigma_err', 'chi2_ndf', 'ok',
                'n_entries', 'n_excluded')
-PREFIT_FIELDS = ('vbb', 'ireset', 'temp_set', 'temp_meas', 'row', 'col', 't_ref', 'vpeak', 'vpeak_err', 'k', 'k_err',
-                 'v_t', 'v_t_err', 'vt_free', 'v_t_thermal', 'chi2_ndf', 'amp', 'amp_err', 't_start', 't_stop',
-                 'reached_baseline', 'n_events', 'cap', 'cap_err', 'ieff', 'ieff_err', 'cov_vpeak_k')
+RUN_FIELDS = ('vbb', 'ireset', 'temp_set', 'temp_meas', 'row', 'col', 'n_events')
+RAMP_FIELDS = RUN_FIELDS + ('t_ref', 'vpeak', 'vpeak_err', 'k', 'k_err', 'cov_vpeak_k', 'chi2_ndf', 'n_frames', 't_first',
+                            't_last', 'amp', 'amp_err')
+DISCHARGE_FIELDS = RUN_FIELDS + ('t_ref', 'vpeak', 'vpeak_err', 'k', 'k_err', 'v_t', 'v_t_err', 'vt_free', 'v_t_thermal',
+                                 'chi2_ndf', 't_start', 't_stop', 'reached_baseline', 'cap', 'cap_err', 'ieff', 'ieff_err')
 
 
 def peak_rows(results, runs_by_key):
@@ -287,39 +289,41 @@ def write_baseline(w, sel, maxres, runs_by_key, opts):
 
 
 # ----------------------------------------------------------------------------------------------
-# discharge: prefits of the mean Kalpha pulses
+# discharge: fits of the mean Kalpha pulses
 # ----------------------------------------------------------------------------------------------
-def write_discharge(w, prefits, runs_by_key, base='discharge'):
-    """prefits: {(vbb, ireset, temp_set, pixel index): dict(prefit or None, pulse, window, error, cap, cap_err)}.
-    Writes the recovery fits, mean-pulse overlays and k, I_eff, I_leak, V_T vs I_reset / T. Returns the
+def write_discharge(w, pulses, runs_by_key, base='discharge'):
+    """pulses: {(vbb, ireset, temp_set, pixel index): dict(pulse, window, ramp, discharge, error, discharge_error,
+    cap, ieff, ...)} (pipeline.pixel_pulses). Writes the mean pulses with their ramp and discharge-curve fits,
+    mean-pulse overlays and k, V_T, I_eff, I_leak vs I_reset / T (from the discharge curve). Returns the
     I_eff = m I_reset - I_leak fits as rows."""
     R = w.ROOT
     leak_rows = []
-    for key in sorted(prefits):
+    for key in sorted(pulses):
         vbb, ir, ts, k = key
-        p, run = prefits[key], runs_by_key[key[:3]]
+        p, run = pulses[key], runs_by_key[key[:3]]
         r, c = CENTRAL_PIXELS[k]
         name = f'pulse_Ireset{num(ir)}_T{num(ts)}'
         if not p['pulse']:
             continue
-        pu, pf = p['pulse'], p['prefit']
+        pu, pf = p['pulse'], p['discharge']
         info = []
         if pf and np.isfinite(p.get('ieff', np.nan)):
             info.append(f"I_{{eff}} = {pm(p['ieff'], p['ieff_err'], 'pA')}  (C = {p['cap']:.2f} fF, {p['cap_src']})")
         lo, hi, src = p['window']
         info.append(f"{pu['n']} K#alpha events, {lo:.1f}-{hi:.1f} mV ({src})")
-        if p['error']:
-            info.append(f"FAILED: {p['error']}")
+        for what, lab in (('error', 'ramp'), ('discharge_error', 'discharge curve')):
+            if p[what]:
+                info.append(f"{lab} FAILED: {p[what]}")
         title = run_title(w.chip, run, f'pixel ({r},{c})')
-        w.put(f'{base}/VBB{vbb:g}/pixel_{r}{c}/recovery_fits',
-              recovery_canvas(R, name, title, pu['t'], pu['m'], pu['e'], pf, w.keep, info), name)
+        w.put(f'{base}/VBB{vbb:g}/pixel_{r}{c}/discharge_fits',
+              discharge_canvas(R, name, title, pu['t'], pu['m'], pu['e'], p['ramp'], pf, w.keep, info), name)
 
-    for vbb in sorted({k[0] for k in prefits}):
+    for vbb in sorted({k[0] for k in pulses}):
         vdir = f'{base}/VBB{vbb:g}'
-        temps = sorted({k[2] for k in prefits if k[0] == vbb})
-        currents = sorted({k[1] for k in prefits if k[0] == vbb})
-        sel = {k: p for k, p in prefits.items() if k[0] == vbb}
-        good = {k: p for k, p in sel.items() if p['prefit']}
+        temps = sorted({k[2] for k in pulses if k[0] == vbb})
+        currents = sorted({k[1] for k in pulses if k[0] == vbb})
+        sel = {k: p for k, p in pulses.items() if k[0] == vbb}
+        good = {k: p for k, p in sel.items() if p['discharge']}
         for k, (r, c) in enumerate(CENTRAL_PIXELS):
             for kind, groups in (('ireset', temps), ('temperature', currents)):
                 for fixed in groups:
@@ -339,10 +343,10 @@ def write_discharge(w, prefits, runs_by_key, base='discharge'):
             out = []
             for k, (r, c) in enumerate(CENTRAL_PIXELS):
                 pts = sorted((xkey(key), p) for key, p in good.items() if key[3] == k and key[fixed_pos] == fixed
-                             and np.isfinite(p[ykey] if ykey in p else p['prefit'][ykey]))
+                             and np.isfinite(p[ykey] if ykey in p else p['discharge'][ykey]))
                 if len(pts) < 2:
                     continue
-                val = lambda p, f: p[f] if f in p else p['prefit'][f]
+                val = lambda p, f: p[f] if f in p else p['discharge'][f]
                 g = make_graph(R, f'g_{ykey}_{fixed_pos}_{num(fixed)}_px{r}{c}', '', [x for x, _ in pts],
                                [val(p, ykey) for _, p in pts], [val(p, ykey + '_err') for _, p in pts])
                 style_graph(g, PIXEL_COLORS[k], PIXEL_MARKERS[k])
@@ -397,36 +401,51 @@ def write_discharge(w, prefits, runs_by_key, base='discharge'):
     return leak_rows
 
 
-def add_capacitance(prefits, rec_rows):
-    """C = 1640 e / Kalpha amplitude of each run and pixel: the recovery peak of the pixel selection when its fit is
-    good, else V_peak of the mean pulse. Adds cap, cap_err, cap_src, ieff, ieff_err to the prefit entries."""
+def add_capacitance(pulses, rec_rows):
+    """C = 1640 e / Kalpha amplitude of each run and pixel (the recovery peak of the pixel selection when its fit is
+    good, else V_peak of the ramp of the mean pulse) and I_eff = k C with k of the discharge curve. Adds cap,
+    cap_err, cap_src, ieff, ieff_err to the entries."""
     peaks = {}
     for k in range(len(CENTRAL_PIXELS)):
         for row in rec_rows.get(pixel_name(k), []):
             if row['ok']:
                 peaks[(row['vbb'], row['ireset'], row['temp_set'], k)] = (row['peak'], row['peak_err'])
-    for key, p in prefits.items():
+    for key, p in pulses.items():
         p.update(cap=np.nan, cap_err=np.nan, cap_src='', ieff=np.nan, ieff_err=np.nan)
-        pf = p['prefit']
-        if not pf:
+        if key in peaks:
+            amp, src = peaks[key], 'recovery K#alpha peak'
+        elif p['ramp']:
+            amp, src = (p['ramp']['vpeak'], p['ramp']['vpeak_err']), 'ramp of the mean pulse'
+        else:
             continue
-        amp, src = (peaks[key], 'recovery K#alpha peak') if key in peaks else ((pf['vpeak'], pf['vpeak_err']), 'mean-pulse V_{peak}')
         p['cap'], p['cap_err'] = capacitance_ff(*amp)
         p['cap_src'] = src
-        p['ieff'], p['ieff_err'] = ieff_pa(pf['k'], pf['k_err'], p['cap'], p['cap_err'])
+        if p['discharge']:
+            p['ieff'], p['ieff_err'] = ieff_pa(p['discharge']['k'], p['discharge']['k_err'], p['cap'], p['cap_err'])
 
 
-def prefit_rows(prefits, runs_by_key):
+def _rows(pulses, runs_by_key, which, fields):
     rows = []
-    for key, p in sorted(prefits.items()):
-        if not p['prefit']:
+    for key, p in sorted(pulses.items()):
+        if not p[which]:
             continue
         r, c = CENTRAL_PIXELS[key[3]]
         run = runs_by_key[key[:3]]
-        rows.append(dict(vbb=run.vbb, ireset=run.ireset, temp_set=run.temp_set, temp_meas=run.temp_meas, row=r, col=c,
-                         n_events=p['pulse']['n'], cov_vpeak_k=float(p['prefit']['cov'][0, 1]), cap=p['cap'], cap_err=p['cap_err'], ieff=p['ieff'], ieff_err=p['ieff_err'],
-                         **{f: float(v) for f, v in p['prefit'].items() if f in PREFIT_FIELDS}))
+        row = dict(vbb=run.vbb, ireset=run.ireset, temp_set=run.temp_set, temp_meas=run.temp_meas, row=r, col=c,
+                   n_events=p['pulse']['n'], cap=p['cap'], cap_err=p['cap_err'], ieff=p['ieff'], ieff_err=p['ieff_err'])
+        row.update({f: float(v) for f, v in p[which].items() if f in fields})
+        rows.append(row)
     return rows
+
+
+def ramp_rows(pulses, runs_by_key):
+    """Table rows of the ramps of the mean pulses (recovery estimator)."""
+    return _rows(pulses, runs_by_key, 'ramp', RAMP_FIELDS)
+
+
+def discharge_rows(pulses, runs_by_key):
+    """Table rows of the discharge-curve fits of the mean pulses."""
+    return _rows(pulses, runs_by_key, 'discharge', DISCHARGE_FIELDS)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -489,9 +508,10 @@ def write_pixel_comparison(w, table, max_dev):
                       'c_slope_vs_T')
 
 
-def write_estimator_comparison(w, table, prefits):
+def write_estimator_comparison(w, table, pulses):
     """comparison/estimators/VBB<v>/<selection>/: Kalpha peak vs I_reset with the maximum (open markers, dashed fit),
-    the recovery V_peak (full markers, solid fit) and, for the pixels, V_peak of the mean Kalpha pulse (crosses);
+    the recovery estimator (full markers, solid fit) and, for the pixels, V_peak of the ramp of the mean Kalpha pulse
+    (crosses);
     the I_reset slope vs T of both estimators. summary/: the slopes vs VBB. Returns the slope rows."""
     R = w.ROOT
     slope_rows = []
@@ -517,13 +537,13 @@ def write_estimator_comparison(w, table, prefits):
                         tm = float(np.mean([r['temp_meas'] for r in table[(sel, est)] if r['vbb'] == vbb and r['temp_set'] == ts]))
                         slope_rows.append(dict(selection=sel, estimator=est, vbb=vbb, temp_set=ts, temp_meas=tm, **lin))
                 if k_px is not None:
-                    pts = sorted((key[1], p['prefit']) for key, p in prefits.items()
-                                 if key[0] == vbb and key[2] == ts and key[3] == k_px and p['prefit'])
+                    pts = sorted((key[1], p['ramp']) for key, p in pulses.items()
+                                 if key[0] == vbb and key[2] == ts and key[3] == k_px and p['ramp'])
                     if pts:
                         g = make_graph(R, f'g_{sel}_meanpulse_T{num(ts)}', '', [p[0] for p in pts],
                                        [p[1]['vpeak'] for p in pts], [p[1]['vpeak_err'] for p in pts])
                         style_graph(g, R.kGreen + 2, 34)
-                        graphs.append((g, None, 'V_{peak} of the mean K#alpha pulse'))
+                        graphs.append((g, None, 'ramp of the mean K#alpha pulse'))
                 if graphs:
                     w.put(f'comparison/estimators/VBB{vbb:g}/{sel}',
                           slice_canvas(R, f'c_peak_vs_Ireset_T{num(ts)}', f'{w.tag}, {SELECTION_LABEL[sel]}, V_{{BB}} = {vbb:g} V, '

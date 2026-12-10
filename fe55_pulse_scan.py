@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """
-Discharge of the mean Fe55 Kalpha pulse of each run and central pixel, standalone: quick studies of the recovery
-prefit with options different from the config, without refitting the spectra.
+Discharge of the mean Fe55 Kalpha pulse of each run and central pixel, standalone: quick studies of the ramp and
+discharge-curve fits with options different from the config, without refitting the spectra.
 
-    python fe55_pulse_scan.py fe55_configs/<chip>.yaml [--t_ref 0] [--vt free|fixed] [--fit_start 2] ...
+    python fe55_pulse_scan.py fe55_configs/<chip>.yaml [--t_ref 0] [--n_frames 4] [--vt free|fixed] ...
 
 Needs the waveform cache and the output of fe55_scan.py (Kalpha windows from its tables/peaks_<sel>_maximum).
-For each run and pixel (fe55/pipeline.py prefit_pixels, model in fe55/discharge.py):
+For each run and pixel (fe55/pipeline.py pixel_pulses, models in fe55/discharge.py):
     mean pulse    average waveform of the events with the seed in that pixel and seed amplitude within
                   [peak - lo sigma, peak + hi sigma] of the Kalpha maximum fit of that pixel (else of the seed)
-    recovery fit  V(t) = V_T ln[1 + (exp(V_peak / V_T) - 1) exp(-k (t - t_ref) / V_T)],   k = I_eff / C
-    I_eff         k C, C = 1640 e / amplitude (--capacitance: V_peak of the mean pulse of each run, or the
+    ramp          V(t) = V_peak - k (t - t_ref) on the first n_frames from t_start above min_fraction of the maximum
+    discharge     V(t) = V_T ln[1 + (exp(V_peak / V_T) - 1) exp(-k (t - t_ref) / V_T)],   k = I_eff / C
+    I_eff         k C (k of the discharge curve), C = 1640 e / amplitude (--capacitance: ramp V_peak of each run, or the
                   maximum-estimator Kalpha peak at the lowest I_reset of each pixel and VBB)
     I_eff vs I_reset at fixed T fitted with I_eff = m I_reset - I_leak.
 
 Output: results/fe55_scan/<chip>/fe55_pulses_<chip>[_<tag>].root
-    discharge/...                       as in fe55_scan.py (recovery fits, mean pulses, k, V_T, I_eff, I_leak)
+    discharge/...                       as in fe55_scan.py (ramp and discharge fits, mean pulses, k, V_T, I_eff, I_leak)
     amplitude/VBB<v>/c_amp_vs_ireset_T<t>, c_amp_vs_temperature_Ireset<i>
-                                        V_peak(t_ref) of the mean pulse (full markers) and its maximum (open) per pixel
+                                        ramp V_peak(t_ref) of the mean pulse (full markers) and its maximum (open) per pixel
 """
 import argparse
-from argparse import Namespace
 from collections import defaultdict
 
 import numpy as np
@@ -29,7 +29,7 @@ from fe55 import output
 from fe55.common import CENTRAL_PIXELS, capacitance_ff, num, pixel_name
 from fe55.config import load_config, output_file
 from fe55.discharge import ieff_pa
-from fe55.pipeline import prefit_pixels
+from fe55.pipeline import pixel_pulses
 from fe55.plots import PIXEL_COLORS, PIXEL_MARKERS, linear_fit, make_graph, setup_root, slice_canvas, style_graph
 from fe55.processing import load_seeds, load_waveforms, waveform_path
 from fe55.runs import find_runs
@@ -39,12 +39,17 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('config', help='YAML config of the chip (fe55_configs/)')
     p.add_argument('--window', type=float, nargs=2, metavar=('LO', 'HI'), help='Kalpha window [sigma] (config: recovery.window)')
-    p.add_argument('--fit_start', type=int, help='first fitted frame after the maximum (config: recovery.fit_start)')
-    p.add_argument('--vt', choices=('free', 'fixed'), help='V_T free or fixed to kT/q (config: recovery.vt)')
-    p.add_argument('--thermal_factor', type=float, help='fixed V_T = factor * kT/q (config: recovery.thermal_factor)')
+    p.add_argument('--t_start', type=float, help='first ramp frame [us] (config: recovery.t_start_us)')
+    p.add_argument('--n_frames', type=int, help='frames of the ramp (config: recovery.n_frames)')
+    p.add_argument('--min_fraction', type=float, help='ramp frames above this fraction of the maximum '
+                                                       '(config: recovery.min_fraction)')
+    p.add_argument('--fit_start', type=int, help='first frame after the maximum of the discharge fit '
+                                                 '(config: discharge.fit_start)')
+    p.add_argument('--vt', choices=('free', 'fixed'), help='V_T free or fixed to kT/q (config: discharge.vt)')
+    p.add_argument('--thermal_factor', type=float, help='fixed V_T = factor * kT/q (config: discharge.thermal_factor)')
     p.add_argument('--t_ref', type=float, help='time [us] at which V_peak is evaluated (config: recovery.t_ref_us)')
     p.add_argument('--capacitance', choices=('vpeak', 'maximum'), default='vpeak',
-                   help='C from V_peak of the mean pulse of each run (default) or from the maximum Kalpha peak at the '
+                   help='C from the ramp V_peak of the mean pulse of each run (default) or from the maximum Kalpha peak at the '
                         'lowest I_reset of each pixel and VBB (the least discharged sample)')
     p.add_argument('--tag', default='', help='suffix of the output file')
     return p.parse_args()
@@ -67,12 +72,12 @@ def read_peaks(ROOT, path, selections):
     return peaks
 
 
-def amplitude_canvases(w, prefits, runs_by_key, t_ref):
+def amplitude_canvases(w, pulses, runs_by_key, t_ref):
     """V_peak(t_ref) of the mean pulse and its maximum vs I_reset (with linear fits) and vs T, per pixel."""
     R = w.ROOT
     lab_v = f'V_{{peak}}(t_{{ref}} = {t_ref:g} #mus)'
-    for vbb in sorted({k[0] for k in prefits}):
-        good = {k: p['prefit'] for k, p in prefits.items() if k[0] == vbb and p['prefit']}
+    for vbb in sorted({k[0] for k in pulses}):
+        good = {k: p['ramp'] for k, p in pulses.items() if k[0] == vbb and p['ramp']}
         print(f'\nVBB {vbb:g} V: mean-pulse amplitude slope vs I_reset [mV/uA], maximum -> V_peak(t_ref = {t_ref:g} us)')
         for kind, groups in (('ireset', sorted({k[2] for k in good})), ('temperature', sorted({k[1] for k in good}))):
             for fixed in groups:
@@ -109,11 +114,12 @@ def amplitude_canvases(w, prefits, runs_by_key, t_ref):
 def main():
     args = parse_args()
     cfg, opts = load_config(args.config)
-    ro = opts.recovery
-    for key, val in (('window', args.window), ('fit_start', args.fit_start), ('vt', args.vt),
-                     ('thermal_factor', args.thermal_factor), ('t_ref_us', args.t_ref)):
+    ro, do = opts.recovery, opts.discharge
+    for ns, key, val in ((ro, 'window', args.window), (ro, 't_ref_us', args.t_ref), (ro, 't_start_us', args.t_start),
+                         (ro, 'n_frames', args.n_frames), (ro, 'min_fraction', args.min_fraction),
+                         (do, 'fit_start', args.fit_start), (do, 'vt', args.vt), (do, 'thermal_factor', args.thermal_factor)):
         if val is not None:
-            setattr(ro, key, val)
+            setattr(ns, key, val)
     runs = [r for r in find_runs(opts.chip_dir, opts.vbb, set(opts.exclude)) if waveform_path(opts.cache, r).is_file()]
     if not runs:
         raise SystemExit('no run with cached waveforms: run fe55_scan.py first')
@@ -122,43 +128,44 @@ def main():
     ROOT = setup_root()
     peaks = read_peaks(ROOT, output_file(opts, chip), ['seed', 'seed_cs1', *(pixel_name(k) for k in range(4))])
 
-    prefits = {}
+    pulses = {}
     for run in runs:
-        px = prefit_pixels(run, load_seeds(opts.cache, run), load_waveforms(opts.cache, run), ro, peaks.get(run.key, {}))
+        px = pixel_pulses(run, load_seeds(opts.cache, run), load_waveforms(opts.cache, run), opts, peaks.get(run.key, {}))
         for k, p in px.items():
-            prefits[(*run.key, k)] = p
-            if p['error']:
-                print(f'VBB {run.vbb:g}, Ireset {run.ireset:g}, T {run.temp_set:g}, pixel {CENTRAL_PIXELS[k]}: {p["error"]}')
+            pulses[(*run.key, k)] = p
+            for what in ('error', 'discharge_error'):
+                if p[what]:
+                    print(f'VBB {run.vbb:g}, Ireset {run.ireset:g}, T {run.temp_set:g}, pixel {CENTRAL_PIXELS[k]}: {p[what]}')
 
     # capacitance and I_eff
     lowest = {}
     if args.capacitance == 'maximum':
-        for (vbb, ir, ts, k) in prefits:
+        for (vbb, ir, ts, k) in pulses:
             pk = peaks.get((vbb, ir, ts), {}).get(pixel_name(k)) or peaks.get((vbb, ir, ts), {}).get('seed')
             if pk and ir < lowest.get((vbb, k), (np.inf,))[0]:
                 lowest[(vbb, k)] = (ir, pk[0])
-    for key, p in prefits.items():
+    for key, p in pulses.items():
         p.update(cap=np.nan, cap_err=np.nan, cap_src='', ieff=np.nan, ieff_err=np.nan)
-        pf = p['prefit']
-        if not pf:
-            continue
+        ramp, pf = p['ramp'], p['discharge']
         if args.capacitance == 'maximum' and (key[0], key[3]) in lowest:
             ir, amp = lowest[(key[0], key[3])]
             p['cap'], p['cap_err'] = capacitance_ff(amp, 0.02 * amp)
             p['cap_src'] = f'maximum at {ir:g} #muA'
-        else:
-            p['cap'], p['cap_err'] = capacitance_ff(pf['vpeak'], pf['vpeak_err'])
-            p['cap_src'] = 'mean-pulse V_{peak}'
-        p['ieff'], p['ieff_err'] = ieff_pa(pf['k'], pf['k_err'], p['cap'], p['cap_err'])
+        elif ramp:
+            p['cap'], p['cap_err'] = capacitance_ff(ramp['vpeak'], ramp['vpeak_err'])
+            p['cap_src'] = 'ramp V_{peak} of the mean pulse'
+        if pf and np.isfinite(p['cap']):
+            p['ieff'], p['ieff_err'] = ieff_pa(pf['k'], pf['k_err'], p['cap'], p['cap_err'])
 
     tag = f'_{args.tag}' if args.tag else ''
     out_path = output_file(opts, chip).parent / f'fe55_pulses_{chip}{tag}.root'
     fout = ROOT.TFile(str(out_path), 'RECREATE')
     w = output.Writer(ROOT, fout, chip, opts.fluence)
-    w.put('info', ROOT.TObjString(str(vars(Namespace(**vars(ro))))), 'recovery_options')
-    output.write_discharge(w, prefits, runs_by_key)
-    output.write_tree(w, 'tables', 'prefits', output.prefit_rows(prefits, runs_by_key), output.PREFIT_FIELDS)
-    amplitude_canvases(w, prefits, runs_by_key, ro.t_ref_us)
+    w.put('info', ROOT.TObjString(str(dict(recovery=vars(ro), discharge=vars(do)))), 'options')
+    output.write_discharge(w, pulses, runs_by_key)
+    output.write_tree(w, 'tables', 'ramps', output.ramp_rows(pulses, runs_by_key), output.RAMP_FIELDS)
+    output.write_tree(w, 'tables', 'discharge', output.discharge_rows(pulses, runs_by_key), output.DISCHARGE_FIELDS)
+    amplitude_canvases(w, pulses, runs_by_key, ro.t_ref_us)
     fout.Close()
     print(f'\nOutput: {out_path}')
 

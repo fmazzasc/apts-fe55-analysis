@@ -4,7 +4,7 @@ from itertools import count
 
 import numpy as np
 
-from .discharge import recovery_curve
+from .discharge import discharge_curve
 
 UID = count()  # ROOT deletes canvases with the same name: every canvas gets a unique one
 COLORS = (600 + 1, 632 + 1, 416 + 2, 616 + 1, 800 + 7, 432 + 2)   # kBlue+1, kRed+1, kGreen+2, kMagenta+1, kOrange+7, kCyan+2
@@ -294,8 +294,9 @@ def map_canvas(ROOT, name, h2, filled, keep):
     return c
 
 
-def recovery_canvas(ROOT, name, title, t, m, e, pf, keep, info=()):
-    """Mean pulse with the recovery fit (red) and its extrapolation back to t_ref (blue dashed)."""
+def discharge_canvas(ROOT, name, title, t, m, e, ramp, pf, keep, info=()):
+    """Mean pulse with the ramp (green: fitted frames solid, extrapolation to t_ref dashed) and the discharge-curve
+    fit (red, extrapolated back to t_ref in blue dashed)."""
     c = ROOT.TCanvas(f'{name}_{next(UID)}', title, 900, 650)
     c.SetGrid()
     c.SetLeftMargin(0.12)
@@ -305,23 +306,41 @@ def recovery_canvas(ROOT, name, title, t, m, e, pf, keep, info=()):
     g.Draw('AP')
     g.GetYaxis().SetRangeUser(min(-3., float(np.min(m - e)) - 2), 1.3 * float(np.max(m)) + 2)
     keep.append(g)
-    if not pf:
-        return c
-    g.GetXaxis().SetLimits(min(-1., float(t[0])), min(float(t[-1]), max(6., 1.5 * pf['t_stop'])))
-    tf = np.linspace(pf['t_start'], pf['t_stop'], 300)
-    gf = curve_graph(ROOT, tf, recovery_curve(tf, pf['vpeak'], pf['k'], pf['v_t'], pf['t_ref']), ROOT.kRed + 1, 1, 3)
-    tx = np.linspace(min(pf['t_ref'], pf['t_start']), pf['t_start'], 100)
-    gx = curve_graph(ROOT, tx, recovery_curve(tx, pf['vpeak'], pf['k'], pf['v_t'], pf['t_ref']), ROOT.kBlue + 1, 2)
-    gf.Draw('L same')
-    gx.Draw('L same')
-    vt = (f"V_{{T}} = {pm(pf['v_t'], pf['v_t_err'], 'mV')} (free, kT/q = {pf['v_t_thermal']:.1f})" if pf['vt_free']
-          else f"V_{{T}} = {pf['v_t']:.1f} mV (fixed)")
-    lines = [f"V_{{peak}}(t_{{ref}} = {pf['t_ref']:g} #mus) = {pm(pf['vpeak'], pf['vpeak_err'], 'mV')}, maximum {pf['amp']:.1f} mV",
-             f"k = I_{{eff}}/C = {pm(pf['k'], pf['k_err'], 'mV/#mus')}", vt, *info,
-             f"#chi^{{2}}/ndf = {pf['chi2_ndf']:.2f}" + ('' if pf['reached_baseline'] else ',  not back at baseline')]
-    txt = text_box(ROOT, 0.45, 0.89 - 0.05 * len(lines), 0.89, 0.89, lines)
-    txt.Draw()
-    keep += [gf, gx, txt]
+    t_hi = max(6., 1.5 * pf['t_stop']) if pf else 6.
+    g.GetXaxis().SetLimits(min(-1., float(t[0])), min(float(t[-1]), t_hi))
+    lines = []
+    if ramp:
+        line = lambda tt: ramp['vpeak'] - ramp['k'] * (tt - ramp['t_ref'])
+        tr = np.array([ramp['t_first'], ramp['t_last']])
+        tx = np.array([min(ramp['t_ref'], ramp['t_first']), ramp['t_first']])
+        gr = curve_graph(ROOT, tr, line(tr), ROOT.kGreen + 2, 1, 3)
+        grx = curve_graph(ROOT, tx, line(tx), ROOT.kGreen + 2, 2, 2)
+        keep += [gr, grx]
+        chi = f", #chi^{{2}}/ndf = {ramp['chi2_ndf']:.2f}" if np.isfinite(ramp['chi2_ndf']) else ''
+        lines += [f"ramp ({ramp['n_frames']} frames, {ramp['t_first']:g}-{ramp['t_last']:g} #mus{chi}):",
+                  f"   V_{{peak}}(t_{{ref}} = {ramp['t_ref']:g} #mus) = {pm(ramp['vpeak'], ramp['vpeak_err'], 'mV')}, "
+                  f"k = {pm(ramp['k'], ramp['k_err'], 'mV/#mus')}, maximum {ramp['amp']:.1f} mV"]
+    if pf:
+        tf = np.linspace(pf['t_start'], pf['t_stop'], 300)
+        gf = curve_graph(ROOT, tf, discharge_curve(tf, pf['vpeak'], pf['k'], pf['v_t'], pf['t_ref']), ROOT.kRed + 1, 1, 3)
+        tx = np.linspace(min(pf['t_ref'], pf['t_start']), pf['t_start'], 100)
+        gx = curve_graph(ROOT, tx, discharge_curve(tx, pf['vpeak'], pf['k'], pf['v_t'], pf['t_ref']), ROOT.kBlue + 1, 2)
+        gf.Draw('L same')
+        gx.Draw('L same')
+        keep += [gf, gx]
+        vt = (f"V_{{T}} = {pm(pf['v_t'], pf['v_t_err'], 'mV')} (free, kT/q = {pf['v_t_thermal']:.1f})" if pf['vt_free']
+              else f"V_{{T}} = {pf['v_t']:.1f} mV (fixed)")
+        lines += ["discharge curve:", f"   V_{{peak}} = {pm(pf['vpeak'], pf['vpeak_err'], 'mV')}, "
+                  f"k = I_{{eff}}/C = {pm(pf['k'], pf['k_err'], 'mV/#mus')}", f"   {vt}",
+                  f"   #chi^{{2}}/ndf = {pf['chi2_ndf']:.2f}" + ('' if pf['reached_baseline'] else ',  not back at baseline')]
+    if ramp:  # on top of the discharge curve
+        gr.Draw('L same')
+        grx.Draw('L same')
+    lines += list(info)
+    if lines:
+        txt = text_box(ROOT, 0.40, 0.89 - 0.045 * len(lines), 0.89, 0.89, lines)
+        txt.Draw()
+        keep.append(txt)
     return c
 
 

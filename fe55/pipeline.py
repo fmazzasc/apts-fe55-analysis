@@ -6,9 +6,9 @@ Selections (which signal enters the spectrum of an event):
     pixel_<rc>  signal of one central pixel in every event
 Estimators (the amplitude of a pulse):
     maximum     baseline - data at the frame of the matrix-wide maximum (signal_extraction.py)
-    recovery    V_peak at t_ref of the discharge fit of the pulse, k and V_T from the prefit of the mean Kalpha
+    recovery    the pulse extrapolated back to t_ref along its discharge ramp, with the slope of the mean Kalpha
                 pulse of the pixel (discharge.py). Recovery spectra contain only events above threshold in that
-                pixel; events of a pixel whose prefit failed get no value (excluded and reported).
+                pixel; events of a pixel whose ramp fit failed get no value (excluded and reported).
 """
 import numpy as np
 
@@ -66,56 +66,65 @@ def kalpha_window(peaks, k):
     return None
 
 
-def prefit_pixels(run, seeds, wf, ro, peaks):
-    """Mean Kalpha pulse and its recovery prefit for each central pixel of one run.
-    ro: recovery options; peaks: {selection: (Kalpha peak, sigma) of the maximum fit, or None}.
-    Returns {pixel index: dict(window, pulse, prefit, error)}, prefit None (and error set) if it failed."""
+def pixel_pulses(run, seeds, wf, opts, peaks):
+    """Mean Kalpha pulse of each central pixel of one run, with its ramp (recovery estimator) and its discharge-curve
+    fit. peaks: {selection: (Kalpha peak, sigma) of the maximum fit, or None}.
+    Returns {pixel index: dict(window, pulse, ramp, discharge, error, discharge_error)}; ramp / discharge are None
+    (and error / discharge_error set) when they failed."""
+    ro, do = opts.recovery, opts.discharge
     events, waves, t = wf['events'], wf['waveforms'], wf['t_us']
     seed_k = seed_pixel(seeds, events)
     seed_amp = seeds['seed'][events]
-    v_t_thermal = ro.thermal_factor * thermal_mv(run.temp_meas)
+    v_t_thermal = do.thermal_factor * thermal_mv(run.temp_meas)
     pixels = {}
     for k in range(len(CENTRAL_PIXELS)):
-        px = pixels[k] = dict(window=None, pulse=None, prefit=None, error=None, n_unconverged=0)
+        px = pixels[k] = dict(window=None, pulse=None, ramp=None, discharge=None, error=None, discharge_error=None)
         w = kalpha_window(peaks, k)
         if not w:
-            px['error'] = 'no Kalpha fit for the window'
+            px['error'] = px['discharge_error'] = 'no Kalpha fit for the window'
             continue
         peak, sigma, src = w
         lo, hi = peak - ro.window[0] * sigma, peak + ro.window[1] * sigma
         px['window'] = (lo, hi, src)
         mp = discharge.mean_pulse(waves, (seed_k == k) & (seed_amp >= lo) & (seed_amp <= hi), k, ro.min_events)
         if not mp:
-            px['error'] = 'too few Kalpha events'
+            px['error'] = px['discharge_error'] = 'too few Kalpha events'
             continue
-        px['pulse'] = dict(t=t, m=mp[0], e=mp[1], n=mp[2])
+        m, e, n = mp
+        px['pulse'] = dict(t=t, m=m, e=e, n=n)
         try:
-            px['prefit'] = discharge.prefit(t, mp[0], mp[1], v_t_thermal, ro.fit_start, ro.vt, ro.t_ref_us)
+            frames = discharge.ramp_frames(t, m, ro.t_start_us, ro.n_frames, ro.min_fraction)
+            px['ramp'] = discharge.fit_ramp(t, m, e, frames, ro.t_ref_us)
         except ValueError as why:
             px['error'] = str(why)
+        try:
+            px['discharge'] = discharge.fit_discharge(t, m, e, v_t_thermal, do.fit_start, do.vt, ro.t_ref_us)
+        except ValueError as why:
+            px['discharge_error'] = str(why)
     return pixels
 
 
 def fit_recovery(run, cache, opts, peaks):
-    """Prefits of the four central pixels, per-event V_peak and the recovery spectra of every selection.
-    peaks: {run key: {selection: (Kalpha peak, sigma) of the maximum fit, or None}}."""
-    ro = opts.recovery
+    """Mean pulses of the four central pixels, per-event V_peak on the ramp of the pixel and the recovery spectra of
+    every selection. peaks: {run key: {selection: (Kalpha peak, sigma) of the maximum fit, or None}}."""
     seeds = load_seeds(cache, run)
     wf = load_waveforms(cache, run)
     events, waves, t = wf['events'], wf['waveforms'], wf['t_us']
-    pixels = prefit_pixels(run, seeds, wf, ro, peaks[run.key])
+    pixels = pixel_pulses(run, seeds, wf, opts, peaks[run.key])
     seed_k = seed_pixel(seeds, events)
     vp = np.full((len(CENTRAL_PIXELS), len(events)), np.nan)  # per-event V_peak, waveform-cache order
     for k, px in pixels.items():
-        pf = px['prefit']
-        if pf:  # events used by a selection: seed in this pixel or this pixel above threshold
+        ramp = px['ramp']
+        if ramp:  # events used by a selection: seed in this pixel or this pixel above threshold
             r, c = CENTRAL_PIXELS[k]
             use = np.flatnonzero((seed_k == k) | (seeds['signal_px'][events, r, c] > seeds['threshold_mv']))
-            frames = slice(pf['i_start'], pf['i_stop'])
-            v, _, conv = discharge.fit_events(t[frames], waves[use, k, frames], pf['k'], pf['v_t'], ro.t_ref_us)
-            vp[k, use] = np.where(conv, v, np.nan)
-            px['n_unconverged'] = int(np.count_nonzero(~conv))
+            fr = ramp['frames']
+            vp[k, use] = discharge.ramp_events(t[fr], waves[use][:, k, fr], ramp['k'], ramp['t_ref'])
 
+    # Kalpha starting value of the recovery spectra: V_peak of the ramp of the mean Kalpha pulse. The tallest bump is
+    # not safe: at large k the ramp moves the low-amplitude background (events already back at the baseline) up by
+    # k (t - t_ref) too, where it can outnumber the Kalpha
+    expected = {k: px['ramp']['vpeak'] for k, px in pixels.items() if px['ramp']}
     n_ev = len(seeds['seed'])
     spectra, excluded = {}, {}
     ROOT = lineshape.init_root(opts.fit)
@@ -133,5 +142,11 @@ def fit_recovery(run, cache, opts, peaks):
                 want &= seeds['cluster_size'][events] == 1
             values[events[want]] = vp[seed_k[want], np.flatnonzero(want)]
         excluded[sel] = int(np.count_nonzero(want)) - int(np.isfinite(values).sum())
-        spectra[sel] = lineshape.fit_spectrum(ROOT, f'h_rec_{sel}_{run.stem}', values, fopts, seeds['threshold_mv'])
+        if sel.startswith('pixel_'):
+            guess = expected.get(k)
+        else:  # seed: the pixels weighted by their seed events
+            ws = [(v, np.count_nonzero(seed_k[want] == i)) for i, v in expected.items()]
+            guess = sum(v * n for v, n in ws) / sum(n for _, n in ws) if sum(n for _, n in ws) else None
+        spectra[sel] = lineshape.fit_spectrum(ROOT, f'h_rec_{sel}_{run.stem}', values, fopts, seeds['threshold_mv'],
+                                              guess)
     return dict(pixels=pixels, spectra=spectra, excluded=excluded)

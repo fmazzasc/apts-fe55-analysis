@@ -114,26 +114,34 @@ P('The maximum is sampled about 0.25 µs after the trigger frame, after part of 
   'about k (t<sub>max</sub> − t<sub>a</sub>), with t<sub>a</sub> the arrival time. This loss grows with k, i.e. with '
   'I<sub>reset</sub>, and lowers the maximum-estimator peak at large I<sub>reset</sub>.')
 
-P('4. Recovery estimator', H1)
-P('<b>Prefit</b> (per run and central pixel): mean waveform of the Kα events (seed in that pixel, seed amplitude within '
-  '[peak − 1.5σ, peak + 1.5σ] of the maximum-estimator fit of the pixel, else of the seed), fitted by χ² with the model above '
-  'from 2 frames after its maximum until it is back below max(2 mV, 5% of the maximum), or to the end of the acquisition. '
-  'V<sub>peak</sub>, k and V<sub>T</sub> are free; V<sub>T</sub> is only constrained by the exponential tail and is fixed to '
-  'kT/q (measured temperature) when the pulse does not get back to the baseline. Errors are scaled by √(χ²/ndf) when it exceeds 1.')
-P('<b>Per event</b>: the same frames of each pulse are fitted with V<sub>peak</sub> only, k and V<sub>T</sub> fixed to the '
-  'prefit of the pixel (least squares, Gauss–Newton):')
-eq(r'V_{\rm peak} \leftarrow V_{\rm peak} + \frac{\sum_i J_i\,(y_i - V(t_i))}{\sum_i J_i^2},\qquad J_i = \frac{\partial V(t_i)}{\partial V_{\rm peak}}')
-P('The V<sub>peak</sub> values form the recovery spectrum of each selection, fitted with the same line shape. Seed selections '
-  'use the prefit of the seed pixel; pixel selections contain the events with that pixel above threshold. Events of a pixel '
-  'whose prefit failed get no value (excluded and reported). Default t<sub>ref</sub> = 0, the trigger frame.')
-P('<b>I<sub>eff</sub> and leakage</b>: I<sub>eff</sub> = k C with C from the recovery Kα peak of the pixel (else the mean-pulse '
+P('4. Recovery estimator (linear ramp)', H1)
+P('Just after the maximum the pulse is still far from the baseline, so it discharges along a straight line; extrapolating '
+  'it back to the reference time t<sub>ref</sub> (default 0, the trigger frame) recovers the charge already discharged when '
+  'the maximum is sampled:')
+eq(r'V(t) = V_{\rm peak} - k\,(t - t_{\rm ref})')
+P('<b>Ramp of the mean pulse</b> (per run and central pixel): mean waveform of the Kα events (seed in that pixel, seed '
+  'amplitude within [peak − 1.5σ, peak + 1.5σ] of the maximum-estimator fit of the pixel, else of the seed), fitted with a '
+  'weighted straight line on the first n<sub>frames</sub> = 4 frames from t<sub>start</sub> = 0.5 µs (0.5, 0.75, 1.0, 1.25 µs), '
+  'stopping at the first frame below half of the maximum (fast discharges keep fewer frames, at least 2). Errors are scaled '
+  'by √(χ²/ndf) when it exceeds 1. This gives the slope k and the V<sub>peak</sub> of the mean pulse.')
+P('<b>Per event</b>: the same frames of each pulse, with the slope fixed to the one of the mean pulse of its pixel:')
+eq(r'V_{\rm peak} = \frac{1}{n}\sum_{i=1}^{n} \left(y_i + k\,(t_i - t_{\rm ref})\right)')
+P('Fixing k keeps the per-event noise low (one free parameter averaged over n frames). The V<sub>peak</sub> values form the '
+  'recovery spectrum of each selection, fitted with the same line shape. Seed selections use the ramp of the seed pixel; pixel '
+  'selections contain the events with that pixel above threshold. Events of a pixel without a ramp get no value (excluded and '
+  'reported).')
+P('<b>Discharge curve</b> (discharge study only): the mean pulse is also fitted with the model of section 3 from 2 frames '
+  'after its maximum until it is back below max(2 mV, 5% of the maximum), or to the end of the acquisition, with '
+  'V<sub>peak</sub>, k and V<sub>T</sub> free; V<sub>T</sub> is only constrained by the exponential tail and is fixed to kT/q '
+  '(measured temperature) when the pulse does not get back to the baseline. Its k gives I<sub>eff</sub>.')
+P('<b>I<sub>eff</sub> and leakage</b>: I<sub>eff</sub> = k C with C from the recovery Kα peak of the pixel (else the ramp '
   'V<sub>peak</sub>); I<sub>eff</sub> vs I<sub>reset</sub> at fixed temperature is fitted with a line, giving the mirror factor m '
   'and I<sub>leak</sub> = −intercept. The leakage current of a reverse-biased junction is expected to scale as')
 eq(r'I_{\rm leak} \propto T^2\, e^{-E_g/2k_BT}')
 
 P('5. Arrival-time check (checks/tref_scan.py)', H1)
 P('In the linear part of the discharge the mean Kα pulse of run i (one pixel, V<sub>BB</sub> and temperature) is a ramp '
-  'with A<sub>i</sub> = V<sub>peak</sub> and k<sub>i</sub> from its prefit:')
+  'with A<sub>i</sub> = V<sub>peak</sub> and k<sub>i</sub> from its ramp fit:')
 eq(r'V_i(t) = A_i - k_i\,(t - t_{\rm ref,0})')
 P('If the I<sub>reset</sub> dependence of the maximum is only the charge discharged before the sampling, all the ramps start '
   'from the same amplitude P at the arrival time t*, i.e. they cross in one point. A common crossing means')
@@ -142,19 +150,19 @@ P('so a straight-line fit of A<sub>i</sub> vs k<sub>i</sub> gives t* (slope) and
 eq(r'\sigma_i^2 = \sigma_{A,i}^2 + (t^*-t_{\rm ref,0})^2\,\sigma_{k,i}^2 - 2\,(t^*-t_{\rm ref,0})\,\mathrm{cov}(A_i,k_i)')
 P('(iterated). Its χ²/ndf (three or more currents) tests whether the ramps meet in one point; the crossings of each pair of '
   'ramps are listed too. t* must be the same for all pixels, temperatures, V<sub>BB</sub> and chips. Cross-check: the time at '
-  'which the I<sub>reset</sub> slope of the recovery Kα peaks vanishes when each peak is moved along its discharge curve,')
-eq(r'P(t_{\rm ref}) = V_T\,\ln\,[1 + (e^{P_0/V_T} - 1) e^{-k (t_{\rm ref} - t_{\rm ref,0})/V_T}]')
+  'which the I<sub>reset</sub> slope of the recovery Kα peaks vanishes when each peak is moved along its ramp,')
+eq(r'P(t_{\rm ref}) = P_0 - k\,(t_{\rm ref} - t_{\rm ref,0})')
 
 P('6. Output of fe55_scan.py', H1)
 table([['Directory', 'Content'],
-       ['info/, tables/', 'config, fluence, run list; TTrees peaks_&lt;selection&gt;_&lt;estimator&gt;, prefits, ileak'],
+       ['info/, tables/', 'config, fluence, run list; TTrees peaks_&lt;selection&gt;_&lt;estimator&gt;, ramps, discharge, ileak'],
        ['&lt;sel&gt;/&lt;est&gt;/VBB&lt;v&gt;/', 'spectrum fits (all, shapes, per slice), h2 maps vs I<sub>reset</sub> and T, '
         'slices with linear fits'],
        ['&lt;sel&gt;/&lt;est&gt;/summary/', 'slices of all V<sub>BB</sub> overlaid, slopes vs V<sub>BB</sub>'],
        ['&lt;sel&gt;/baseline/', 'per-event baseline fits, noise, maps and slices'],
-       ['discharge/VBB&lt;v&gt;/', 'prefits of the mean pulses, overlays, k, V<sub>T</sub>, I<sub>eff</sub>, I<sub>leak</sub>'],
+       ['discharge/VBB&lt;v&gt;/', 'mean pulses with ramp and discharge-curve fits, overlays, k, V<sub>T</sub>, I<sub>eff</sub>, I<sub>leak</sub>'],
        ['comparison/pixels/', 'peak vs I<sub>reset</sub> of the four pixels and the seed, slope vs T'],
-       ['comparison/estimators/', 'maximum (open, dashed) vs recovery (full, solid) vs mean-pulse V<sub>peak</sub>, slope vs T'],
+       ['comparison/estimators/', 'maximum (open, dashed) vs recovery (full, solid) vs ramp V<sub>peak</sub> of the mean pulse, slope vs T'],
        ['summary/', 'I<sub>reset</sub> and T slopes vs V<sub>BB</sub>, both estimators']], [4.2 * cm, 12.3 * cm])
 
 SimpleDocTemplate(str(OUT), pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm, topMargin=1.8 * cm, bottomMargin=1.8 * cm,

@@ -45,14 +45,19 @@ fit:
   background: false           # emg: the shelf replaces it. First order Chebychev background; false = lines only (tail from charge sharing)
   overrides: []               # e.g. - {vbb: 3.6, ireset: 0.05, temp: -25, fit_window: [0.9, 1.1]}
 
-recovery:                     # amplitude from the discharge of each pulse (estimator 'recovery'), see fe55/discharge.py
+recovery:                     # Kalpha amplitude extrapolated back along the discharge ramp (estimator 'recovery')
   enabled: true               # also run with --recovery
-  t_ref_us: 0.0               # V_peak evaluated at this time from the trigger frame [us]
+  t_ref_us: 0.0               # extrapolated to this time from the trigger frame [us]
   window: [1.5, 1.5]          # Kalpha events of the mean pulse: [peak - lo sigma, peak + hi sigma] of the maximum fit
+  min_events: 20
+  t_start_us: 0.5             # first frame of the ramp [us]
+  n_frames: 4                 # frames of the ramp (at most)
+  min_fraction: 0.5           # ramp frames must be above this fraction of the maximum of the mean pulse
+
+discharge:                    # discharge-curve fit of the mean Kalpha pulses: k, V_T, I_eff, I_leak
   fit_start: 2                # first fitted frame after the maximum of the mean pulse
   vt: free                    # free (fixed to kT/q if the mean pulse is not back at the baseline) | fixed
   thermal_factor: 1.0         # fixed V_T = factor * kT/q
-  min_events: 20
 
 slices:
   min_points: 3

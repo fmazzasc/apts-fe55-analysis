@@ -8,22 +8,22 @@ Fe55 Kalpha peak of an APTS chip vs I_reset and temperature, for each VBB, pixel
    clusterisation of every source run with the DAQ analysis modules; per-event arrays cached in <cache>.
 2. Spectrum fits (fe55/lineshape.py) of every run and selection (seed, seed_cs1, pixel_<rc>), with the maximum
    estimator: the sample at the frame of the matrix-wide maximum.
-3. With recovery (recovery.enabled or --recovery), fe55/discharge.py: per run and central pixel, prefit of the mean
-   pulse of the Kalpha events with
-       V(t) = V_T ln[1 + (exp(V_peak / V_T) - 1) exp(-k (t - t_ref) / V_T)]
-   then a one-parameter fit of V_peak of every event (k, V_T from the prefit of the pixel) and the same spectrum
-   fits on the V_peak spectra (recovery estimator).
+3. With recovery (recovery.enabled or --recovery), fe55/discharge.py: per run and central pixel, the mean pulse of
+   the Kalpha events is fitted with a straight line V(t) = V_peak - k (t - t_ref) on the first frames after the
+   maximum (default 0.5-1.25 us); every pulse is then extrapolated back to t_ref along a line with that slope, and
+   the V_peak spectra are fitted as the others (recovery estimator). The mean pulses are also fitted with the full
+   discharge curve, for k, V_T, I_eff and I_leak (discharge/).
 
 Output: results/fe55_scan/<chip>/fe55_<chip>.root (config output_file)
     info/                              config text, chip, fluence, run list
-    tables/                            TTrees: peaks_<selection>_<estimator>, prefits, ileak
+    tables/                            TTrees: peaks_<selection>_<estimator>, ramps, discharge, ileak
     <selection>/<estimator>/VBB<v>/    fe55_fits/{all,shapes,vs_temperature,vs_ireset}, h2 maps, slices_vs_*
     <selection>/<estimator>/summary/   all VBB overlaid per slice, slopes vs VBB
     <selection>/baseline/              per-event baseline fits, noise, maps, slices
-    discharge/VBB<v>/pixel_<rc>/       recovery_fits, mean_pulses_vs_ireset, mean_pulses_vs_temperature
+    discharge/VBB<v>/pixel_<rc>/       discharge_fits (with the ramp), mean_pulses_vs_ireset, mean_pulses_vs_temperature
     discharge/VBB<v>/                  k, V_T, I_eff vs I_reset (I_eff = m I_reset - I_leak), I_eff vs T, I_leak vs T
     comparison/pixels/<estimator>/VBB<v>/      peak vs I_reset of the four pixels and the seed, slope vs T
-    comparison/estimators/VBB<v>/<selection>/  maximum vs recovery vs mean-pulse V_peak, slope vs T
+    comparison/estimators/VBB<v>/<selection>/  maximum vs recovery vs ramp of the mean pulse, slope vs T
     summary/                           I_reset and T slopes vs VBB, maximum and recovery
 """
 import argparse
@@ -119,12 +119,13 @@ def main():
                 spec = rr['spectra'][sel]
                 spec['n_excluded'] = rr['excluded'][sel]
                 results[(sel, 'recovery')][run] = spec
-        print('\nFailed prefits (the events of that pixel get no recovery value) and per-event fits without convergence:')
+        print('\nFailed fits of the mean Kalpha pulses (ramp: the events of that pixel get no recovery value):')
         for run, rr in sorted(recres.items(), key=lambda kv: kv[0].key):
             for k, px in rr['pixels'].items():
-                if px['error'] or px['n_unconverged']:
-                    print(f'  VBB {run.vbb:g}, Ireset {run.ireset:g}, T {run.temp_set:g}, pixel {CENTRAL_PIXELS[k]}: '
-                          + (px['error'] or f"{px['n_unconverged']} events without convergence"))
+                for what in ('error', 'discharge_error'):
+                    if px[what]:
+                        print(f'  VBB {run.vbb:g}, Ireset {run.ireset:g}, T {run.temp_set:g}, pixel {CENTRAL_PIXELS[k]}, '
+                              f"{'ramp' if what == 'error' else 'discharge curve'}: {px[what]}")
 
     for (sel, est), res in results.items():
         print_peaks(f'{sel}, {est}', res)
@@ -148,17 +149,18 @@ def main():
                 slices_by[(sel, est)] = output.write_estimator(w, sel, est, res, runs_by_key, opts)
                 table[(sel, est)] = output.peak_rows(res, runs_by_key)
                 output.write_tree(w, 'tables', f'peaks_{sel}_{est}', table[(sel, est)], output.PEAK_FIELDS)
-    prefits = {}
+    pulses = {}
     if recres:
         for run, rr in recres.items():
             for k, px in rr['pixels'].items():
-                prefits[(*run.key, k)] = px
-        output.add_capacitance(prefits, {s: table[(s, 'recovery')] for s, e in table if e == 'recovery'})
-        leak_rows = output.write_discharge(w, prefits, runs_by_key)
-        output.write_tree(w, 'tables', 'prefits', output.prefit_rows(prefits, runs_by_key), output.PREFIT_FIELDS)
+                pulses[(*run.key, k)] = px
+        output.add_capacitance(pulses, {s: table[(s, 'recovery')] for s, e in table if e == 'recovery'})
+        leak_rows = output.write_discharge(w, pulses, runs_by_key)
+        output.write_tree(w, 'tables', 'ramps', output.ramp_rows(pulses, runs_by_key), output.RAMP_FIELDS)
+        output.write_tree(w, 'tables', 'discharge', output.discharge_rows(pulses, runs_by_key), output.DISCHARGE_FIELDS)
         output.write_tree(w, 'tables', 'ileak', leak_rows,
                           ('vbb', 'temp_set', 'temp_meas', 'row', 'col', 'm', 'm_err', 'ileak', 'ileak_err', 'n'))
-        output.write_estimator_comparison(w, table, prefits)
+        output.write_estimator_comparison(w, table, pulses)
         output.write_estimator_vbb_summary(w, slices_by)
     output.write_pixel_comparison(w, table, opts.max_dev)
     fout.Close()

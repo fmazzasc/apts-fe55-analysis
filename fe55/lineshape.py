@@ -79,11 +79,12 @@ def peak_guess(h, fit_opts, threshold):
     return best_x
 
 
-def fit_spectrum(ROOT, name, values, fit_opts, threshold):
-    """Histogram of values, Kalpha search and fit. dict(hist, fit (None if no peak), n_entries, n_overflow)."""
+def fit_spectrum(ROOT, name, values, fit_opts, threshold, guess=None):
+    """Histogram of values, Kalpha search (unless guess is given; a peak_guess of the config wins) and fit.
+    dict(hist, fit (None if no peak), n_entries, n_overflow)."""
     hd = histogram(values, fit_opts.bin_width, fit_opts.hist_max_mv)
     h = to_th1(ROOT, name, hd)
-    guess = peak_guess(h, fit_opts, threshold)
+    guess = fit_opts.peak_guess or guess or peak_guess(h, fit_opts, threshold)
     return dict(hist=hd, fit=fit_fe55(ROOT, h, guess, fit_opts) if guess else None,
                 n_entries=int(np.isfinite(values).sum()), n_overflow=int(hd['counts'][-1]))
 
